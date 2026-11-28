@@ -256,6 +256,8 @@ def main():
     )
 
     args = parser.parse_args()#analiza los argumentos que hemos escrito al ejecutar el programa y los almacena en el objeto args
+    if args.p < 1 or args.p > 65535:
+        parser.error("Port must be between 1 and 65535")
 
     if args.r:
         run_server(args)
