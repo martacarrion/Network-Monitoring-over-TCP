@@ -3,6 +3,8 @@ import argparse
 import socket
 import os
 import sys
+import json
+import struct
 
 # Add Part1 folder to Python search path
 part1_path = os.path.abspath(
@@ -15,65 +17,182 @@ part1_path = os.path.abspath(
 sys.path.append(part1_path)
 
 import localmon
+# Application protocol settings
+MAGIC = b"NMON" #4 bytes
+HEADER_FORMAT = "!4sBI" 
+HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
+MAX_MESSAGE_SIZE = 1000000
+
+
+def send_all(sock, data):
+    sock.sendall(data)
+
+
+def recv_exact(sock, length):
+    data = b""
+
+    while len(data) < length:
+        part = sock.recv(length - len(data))
+
+        if not part:
+            raise ConnectionError("Connection closed before message was complete")
+
+        data += part
+
+    return data
+
+
+def send_message(sock, message_type, data):
+    # Convert dictionary to JSON bytes
+    json_text = json.dumps(data)
+    payload = json_text.encode("UTF-8")
+
+    if len(payload) > MAX_MESSAGE_SIZE:
+        raise ValueError("Message is too large")
+
+    # Create binary header
+    header = struct.pack(
+        HEADER_FORMAT,
+        MAGIC,
+        message_type,
+        len(payload)
+    )
+
+    # Send header and payload
+    send_all(sock, header + payload)
+
+
+def receive_message(sock, expected_type):
+    # Receive and unpack header
+    header = recv_exact(sock, HEADER_SIZE)
+    magic, message_type, payload_length = struct.unpack(
+        HEADER_FORMAT, header
+    )
+
+    # Validate header
+    if magic != MAGIC:
+        raise ValueError("Invalid protocol header")
+
+    if message_type != expected_type:
+        raise ValueError("Unexpected message type")
+
+    if payload_length > MAX_MESSAGE_SIZE:
+        raise ValueError("Invalid message length")
+
+    # Receive JSON payload
+    payload = recv_exact(sock, payload_length)
+
+    json_text = payload.decode("UTF-8")
+    data = json.loads(json_text)
+
+    # Validate JSON structure
+    if type(data) != dict:
+        raise ValueError("Invalid JSON structure")
+
+    return data, payload_length
 
 def run_server(args):
 
-    # 1. Create a server socket
     serverSock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
-    # 2. Bind the socket to the selected port
     socketAddr = ("", args.p)
     serverSock.bind(socketAddr)
-
-    # 3. Listen for client connections
     serverSock.listen(1)
 
     print("Server listening on port:", args.p)
 
     while True:
-        # 4. Accept a client connection
         print("Waiting for client to connect...")
+
         connectSock, addr = serverSock.accept()
 
         print("Client connected:", addr)
 
-                # 5. Receive request from the client
-        request = connectSock.recv(1024)
+        try:
+            # Receive client request
+            request, size = receive_message(connectSock, 1)
 
-        print("Received request:", request.decode("UTF-8"))
+            if type(request) != dict:
+                raise ValueError("Invalid request")
 
-        # 6. Collect network information
-        network_data = collect_network_data()
+            print("Client request received successfully.")
 
-        if network_data is not None:
-            print("Network information collected successfully.")
-            print("Hostname:", network_data["hostname"])
+            print("Client request received successfully.")
 
-        # 7. Close the connection
-        connectSock.close()
+            # Collect network information
+            network_data = collect_network_data()
+
+            if network_data is not None:
+                # Send monitoring information
+                send_message(connectSock, 2, network_data)
+                print("Network information sent successfully.")
+
+        except (ValueError, ConnectionError, OSError, json.JSONDecodeError) as error:
+            print("Communication error:", error)
+
+        finally:
+            connectSock.close()
 
 def run_client(args):
 
-    # 1. Create a client socket
     clientSock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
-    # 2. Connect to the server
     serverAddr = (args.ip, args.p)
-    clientSock.connect(serverAddr)
 
-    print("Connected to server:", serverAddr)
+    try:
+        # Connect to server
+        clientSock.connect(serverAddr)
 
-    # 3. Send a message to the server
-    message = "Hello from client"
-    clientSock.sendall(message.encode("UTF-8"))
+        print("Connected to server:", serverAddr)
 
-    # 4. Receive the server response
-    data = clientSock.recv(1024)
+        # Send request
+        request = {}
+        send_message(clientSock, 1, request)
 
-    print("Received from server:", data.decode("UTF-8"))
+        print("Request sent successfully.")
 
-    # 5. Close the connection
-    clientSock.close()
+        # Receive server response
+        network_data, message_size = receive_message(clientSock, 2)
+
+                # Validate received network information
+        if "hostname" not in network_data:
+            raise ValueError("Missing hostname")
+
+        if "interfaces" not in network_data:
+            raise ValueError("Missing interfaces")
+
+        if "routes" not in network_data:
+            raise ValueError("Missing routes")
+
+        if type(network_data["interfaces"]) != list:
+            raise ValueError("Invalid interfaces data")
+
+        if type(network_data["routes"]) != list:
+            raise ValueError("Invalid routes data")
+
+        print("Network information received successfully.")
+        print("JSON message size:", message_size, "bytes")
+
+        # Save received information
+        with open("remote_network.json", "w") as file:
+            json.dump(network_data, file, indent=4)
+
+        print("Data saved to remote_network.json")
+
+        # Display selected information
+        print("\nREMOTE NETWORK INFORMATION")
+        print("---------------------------")
+        print("Hostname:", network_data["hostname"])
+        print("Number of interfaces:", len(network_data["interfaces"]))
+        print("Number of routes:", len(network_data["routes"]))
+
+        print("Validation successful.")
+
+    except (ValueError, ConnectionError, OSError, json.JSONDecodeError) as error:
+        print("Client error:", error)
+
+    finally:
+        clientSock.close()
 
 def collect_network_data():
 
@@ -143,9 +262,6 @@ def main():
 
     elif args.t:
         run_client(args)
-
-    data = collect_network_data()
-    print(data)
 
 
 if __name__ == "__main__":
